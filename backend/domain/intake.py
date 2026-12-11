@@ -18,8 +18,8 @@ def add_piece(conn, row, body: PieceIn):
     if observed >= expected:
         raise DomainError(409, "Bag already has one candidate piece per checked-out slot")
     piece = conn.execute(
-        "INSERT INTO return_pieces(loan_id,piece_tag,intake_stamp) VALUES (%s,%s,%s) RETURNING *",
-        (row["id"], body.piece_tag, body.intake_stamp),
+        "INSERT INTO return_pieces(loan_id,piece_tag,intake_stamp,urgent) VALUES (%s,%s,%s,%s) RETURNING *",
+        (row["id"], body.piece_tag, body.intake_stamp, body.urgent),
     ).fetchone()
     with conn.cursor() as cursor:
         cursor.executemany(

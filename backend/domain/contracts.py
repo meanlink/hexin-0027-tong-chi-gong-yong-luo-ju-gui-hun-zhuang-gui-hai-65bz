@@ -39,6 +39,12 @@ class PieceIn(BaseModel):
     piece_tag: Code
     intake_stamp: Code | None = None
     readings_um: list[Micrometres] = Field(min_length=3, max_length=7)
+    # 下一班等着领用的齿片置 true，复量台位裁决时优先安排本班。
+    urgent: bool = False
+
+
+class BenchShiftIn(BaseModel):
+    shift_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] | None = None
 
 
 class WitnessIn(BaseModel):

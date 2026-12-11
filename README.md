@@ -39,11 +39,23 @@ HTTP 网关在 `127.0.0.1:18376`，API 在 `127.0.0.1:19376`，本机数据库�
 - `/loans/{id}/receive` 和 `/loans/{id}/pieces` 记录纸袋、临时件号、刻印和测量复值。`/loans/{id}/seal` 要求候选件数等于已发槽数并冻结读数。
 - `/loans/{id}/pieces/{piece_id}/seat` 归位高置信件。存在差异时用 `/inspect` 提议、`/confirm` 复读。每槽只能登记一件。
 - `/loans/{id}/restock` 对齐所有槽号后释放占用。领用详情保留模型摘要、分项后验、归位和见证记录。
+- `/loans/{id}/bench/reserve` 为本袋本班排定唯一的复量台位，`GET /loans/{id}/bench` 查询排定件；并发与重试均幂等。
 
-模型取每槽最近 24 张参考券，将实际复量混合后用一维 Gaussian Mixture 做密度拟合，分量数等于已发槽数，以名义螺距作初值。分量按均值排序对齐槽号。每槽少于 8 张校准券、最小槽距小于 20 μm 或拟合偏离公称中心会阻断分选。用返还件复量中位数算后验概率，最高概率低于 90%、偏离公称螺距超过 20 μm、复量极差超过 30 μm 或刻印不合都会触发见证。后验向量及基于校准券数据的 SHA-256 随分选保留，固定随机种子 27。模拟数据不作为量规检定凭证。
+模型对每个槽各取最近 24 张参考券做一维高斯核密度（KDE），全部槽共用一个由合并样本按 Silverman 法则得到的带宽，并按**等槽先验**归一化后验。重复录入的校准券只是重复测量证据，不再抬高该槽的归属先验——早期 GaussianMixture 实现让 EM 把券数学成分量权重，某槽多录两套重复券后，对称中点件的后验会被推向券多的一侧（约 75%），与事实不符。等先验共带宽 KDE 下，两槽公称值正中的读数恒为 50/50（允许 49%–51% 的落地区间）。每槽少于 8 张校准券、最小槽距小于 20 μm 或参考券偏离公称中心会阻断分选。用返还件复量中位数算后验概率，最高概率低于 90%、偏离公称螺距超过 20 μm、复量极差超过 30 μm 或刻印不合都会触发见证。后验向量及基于校准券数据的 SHA-256 随分选保留。模拟数据不作为量规检定凭证。
 
-领用状态在 `backend/domain/contracts.py` 与 `migrations/020_case_loans.sql` 定义，归还件状态在 `030_sorted_pieces.sql` 定义并由 `domain/sorting.py`、`domain/seating.py` 和 `domain/witnesses.py` 更新。角色由 `001_core.sql` 约束，通过路由依赖校验。
+### 复量台位排产
+
+每个归还纸袋（一份领用单）每个班次只有一个复量台位。分选后被挂起的齿片由 `POST /loans/{id}/bench/reserve` 裁决，规则按顺序为：下一班等着领用的急件（录入齿片时 `urgent=true`）优先 → 模型置信度高者优先 → 件号升序兜底，保证结果确定可重放。`bench_reservations` 上的 `(loan_id, shift_key)` 唯一约束配合事务级咨询锁，使同袋同班的并发提交只占一个台位；已存在的预约原样返回，因此回执中断后重试不会改换齿片，另一件继续等下一班，且已排过台位的件不会在后续班次再次入选。默认班次按 UTC 三班制（8 小时一班）生成，也可在请求体显式传 `shift_key`。纯裁决逻辑在 `domain/bench.py::plan_shift`，不依赖数据库，24 袋整批“分选 + 逐单排产”实测在数毫秒内完成（预算 200 ms，见 `tests/test_batch_performance.py`）。
+
+领用状态在 `backend/domain/contracts.py` 与 `migrations/020_case_loans.sql` 定义，归还件状态在 `030_sorted_pieces.sql` 定义并由 `domain/sorting.py`、`domain/seating.py` 和 `domain/witnesses.py` 更新；复量台位预约在 `050_bench_reservations.sql` 定义并由 `domain/bench.py` 更新。角色由 `001_core.sql` 约束，通过路由依赖校验。
 
 ## 本地开发
 
 依赖清单在 `backend/requirements.txt`。配置 PostgreSQL 与 Redis，进入 `backend/` 分别运行 `uvicorn main:app` 和 `python -m core.queue_worker`。认证、访问日志、数据库迁移与任务队列属于 `core/`。盒台账、领用、密度拟合及见证属于 `domain/`。许可见 `LICENSE`。
+
+测试不依赖外部服务，统计性质、台位裁决和 24 袋性能基准均用内存假连接运行：
+
+```sh
+cd backend
+python -m unittest discover -s tests -v
+```
